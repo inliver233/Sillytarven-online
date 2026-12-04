@@ -865,8 +865,8 @@ export async function stcontrolPublicAccountGuard(request, response, next) {
     if (allowed.has(routePath)) return next();
     // The signed feedback-form link only reads the signed-in user's name; the private router checks the session.
     if (routePath === '/feedback-link' && ['GET', 'HEAD'].includes(request.method)) return next();
-    // Backups are private routes mounted after login; let them through to it.
-    if (isStcontrolBackupRequest(request)) return next();
+    // Backups and resets are private routes mounted after login; let them through to it.
+    if (isStcontrolBackupRequest(request) || isStcontrolUserDataReset(request)) return next();
     return writeAccessError(response);
 }
 
@@ -897,10 +897,23 @@ function isStcontrolBackupRequest(request) {
     return isStcontrolSafeBackupRequest(request);
 }
 
+/**
+ * Resetting the user's settings or all of the user's data (user settings → reset) only rewrites
+ * the user's own files on this node, like any other write; the account itself stays as the
+ * Controller knows it. Writes still need the user's current lease (stcontrolRequestTracker).
+ * Only while the Controller runs the node: during an outage a wipe waits like account changes.
+ * @param {import('express').Request} request
+ * @returns {boolean}
+ */
+function isStcontrolUserDataReset(request) {
+    return request.method === 'POST' && ['/reset-settings', '/reset-step2'].includes(request.path) &&
+        loadStateSync().mode === STCONTROL_MODES.MANAGED;
+}
+
 export function stcontrolPrivateAccountGuard(request, response, next) {
     if (!isStcontrolEnabled()) return next();
     if (request.path === '/logout' || ['GET', 'HEAD', 'OPTIONS'].includes(request.method)) return next();
-    if (isStcontrolSafeBackupRequest(request)) return next();
+    if (isStcontrolSafeBackupRequest(request) || isStcontrolUserDataReset(request)) return next();
     return writeAccessError(response, 'managed_account_mutation');
 }
 

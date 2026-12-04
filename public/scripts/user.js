@@ -1228,6 +1228,8 @@ async function resetEverything(callback) {
         let username = '';
 
         const template = $(await renderTemplateAsync('userReset'));
+        // The username asked for is the account ID (e.g. name-1a2b3c4d), not the display name
+        template.find('.resetUsernameValue').text(currentUser?.handle ?? '');
         template.find('input[name="username"]').on('input', function () {
             username = String($(this).val());
         });

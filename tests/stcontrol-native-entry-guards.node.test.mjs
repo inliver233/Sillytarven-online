@@ -99,7 +99,9 @@ test('managed mode classifies every actual native account route without an ident
         const result = await invokeGuard(adapter.stcontrolPrivateAccountGuard, route.path, route.method);
         const isBackup = (route.method === 'POST' && ['/backup', '/backup/start'].includes(route.path))
             || (route.method === 'DELETE' && route.path === '/backup/:jobId');
-        const shouldPass = route.path === '/logout' || isBackup || ['GET', 'HEAD', 'OPTIONS'].includes(route.method);
+        // Resetting settings or all data only rewrites the user's own files (still under the write lease)
+        const isReset = route.method === 'POST' && ['/reset-settings', '/reset-step2'].includes(route.path);
+        const shouldPass = route.path === '/logout' || isBackup || isReset || ['GET', 'HEAD', 'OPTIONS'].includes(route.method);
         assert.equal(result.nextCalled, shouldPass, `private ${route.method} ${route.path}`);
         if (!shouldPass) {
             assert.equal(result.statusCode, 423, `private ${route.method} ${route.path}`);
@@ -117,6 +119,24 @@ test('managed mode classifies every actual native account route without an ident
             assert.equal(result.payload.code, 'managed_administrator_mutation');
         }
     }
+});
+
+test('a signed-in user can reset settings or all data on a managed node; account changes stay closed', async () => {
+    for (const routePath of ['/reset-settings', '/reset-step2']) {
+        // The public guard runs first on /api/users, then the private one
+        const viaPublic = await invokeGuard(adapter.stcontrolPublicAccountGuard, routePath, 'POST');
+        assert.equal(viaPublic.nextCalled, true, `public POST ${routePath}`);
+        const viaPrivate = await invokeGuard(adapter.stcontrolPrivateAccountGuard, routePath, 'POST');
+        assert.equal(viaPrivate.nextCalled, true, `private POST ${routePath}`);
+    }
+    for (const routePath of ['/change-password', '/change-name', '/reset-step1', '/delete']) {
+        const blocked = await invokeGuard(adapter.stcontrolPrivateAccountGuard, routePath, 'POST');
+        assert.equal(blocked.nextCalled, false, `private POST ${routePath}`);
+        assert.equal(blocked.statusCode, 423);
+    }
+    // A user router route the private guard lets through must exist: the guard is not a blanket bypass
+    const privatePosts = actualRoutes(routers.privateUsers.router).filter(route => route.method === 'POST').map(route => route.path);
+    assert.ok(privatePosts.includes('/reset-settings') && privatePosts.includes('/reset-step2'));
 });
 
 test('signed-in read routes are not shadowed by the public guard that runs first on /api/users', async () => {
