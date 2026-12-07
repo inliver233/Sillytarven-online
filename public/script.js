@@ -298,6 +298,7 @@ import { scrollCoordinator, ScrollPriority } from './scripts/util/scroll-coordin
 import { drawerSwitchCoordinator, getInlineDrawerDuration } from './scripts/util/drawer-switch-coordinator.js';
 import { requireSettingsSaveSuccess, SettingsSaveQueue, SettingsSaveTracker } from './scripts/util/settings-save-tracker.js';
 import { isOwnRevisionConflict, sendWithRetry } from './scripts/util/save-retry.js';
+import { ChatSaveRunner } from './scripts/util/chat-save-runner.js';
 import { applyStreamFadeIn, StreamRenderBuffer } from './scripts/util/stream-fadein.js';
 import { initDomHandlers } from './scripts/dom-handlers.js';
 import { SimpleMutex } from './scripts/util/SimpleMutex.js';
@@ -494,6 +495,12 @@ let chatHistoryInsertionToken = null;
 let chatSaveTimeout;
 let importFlashTimeout;
 export let isChatSaving = false;
+// 保存一个接一个地跑。正在保存时又要保存（网慢时一次保存连同重试要好几秒），不再等 1 秒就放弃，
+// 而是在这次之后紧接着再存一次（存的是那时的内容）。
+const chatSaveRunner = new ChatSaveRunner({
+    save: saveOpenChatOnce,
+    onSavingChange: saving => { isChatSaving = saving; },
+});
 let chat_create_date = '';
 let firstRun = false;
 export let settingsReady = false;
@@ -850,7 +857,7 @@ export function noteChatSaved(savedMessages) {
 
 /** 有没有还没存上的聊天改动（延迟保存还在等，或者正在存） */
 export function hasPendingChatSave() {
-    return Boolean(chatSaveTimeout) || isChatSaving;
+    return Boolean(chatSaveTimeout) || isChatSaving || chatSaveRunner.pending;
 }
 
 /** @type {Promise<void>|null} */
@@ -5522,6 +5529,9 @@ export async function Generate(type, { automatic_trigger, force_name2, quiet_pro
         return Promise.resolve();
     }
 
+    // 问服务器在不在，和下面查存储空间同时发出去：以前一个等完再发下一个，每次生成前多等一个来回
+    const pingPromise = dryRun ? null : pingServer();
+
     if (!dryRun && type !== 'quiet') {
         const canProceed = await ensureStorageAvailableForChatAction();
         if (!canProceed) {
@@ -5537,7 +5547,7 @@ export async function Generate(type, { automatic_trigger, force_name2, quiet_pro
 
     if (!dryRun) {
         // Ping server to make sure it is still alive
-        const pingResult = await pingServer();
+        const pingResult = await pingPromise;
 
         if (!pingResult) {
             unblockGeneration(type);
@@ -11272,22 +11282,13 @@ export async function saveMetadata() {
 }
 
 /**
- * Saves the open chat, after a save that is already running.
+ * Saves the open chat as it is now.
  * @returns {Promise<boolean>} Whether the chat was saved
  */
-export async function saveChatConditional() {
-    try {
-        await waitUntilCondition(() => !isChatSaving, DEFAULT_SAVE_EDIT_TIMEOUT, 100);
-    } catch {
-        console.warn('Timeout waiting for chat to save');
-        return false;
-    }
-
+async function saveOpenChatOnce() {
     let saved = false;
     try {
         cancelDebouncedChatSave();
-
-        isChatSaving = true;
 
         saved = Boolean(selected_group ? await saveGroupChat(selected_group, true) : await saveChat());
 
@@ -11296,10 +11297,16 @@ export async function saveChatConditional() {
         saveItemizedPrompts(getCurrentChatId());
     } catch (error) {
         console.error('Error saving chat', error);
-    } finally {
-        isChatSaving = false;
     }
     return saved;
+}
+
+/**
+ * Saves the open chat, after a save that is already running.
+ * @returns {Promise<boolean>} Whether the chat was saved
+ */
+export async function saveChatConditional() {
+    return await chatSaveRunner.request();
 }
 
 /** 扩展的整份写入要等页面正在进行的那次保存，最多等这么久 */
@@ -13720,26 +13727,30 @@ jQuery(async function () {
             $(this).prop('checked', false);
         });
 
-        if (this_del_mes >= 0) {
-            for (let i = (chat.length - 1); i >= this_del_mes; i--) {
-                deleteItemizedPromptForMessage(i);
-            }
-            chatElement.find(`.mes[mesid="${this_del_mes}"]`).nextAll('div').remove();
-            chatElement.find(`.mes[mesid="${this_del_mes}"]`).remove();
-            chat.length = this_del_mes;
-            chat_metadata.tainted = true;
-            await saveChatConditional();
-            chatElement.scrollTop(chatElement[0].scrollHeight);
-            await eventSource.emit(event_types.MESSAGE_DELETED, chat.length);
-            chatElement.find('.mes').removeClass('last_mes');
-            chatElement.find('.mes').last().addClass('last_mes');
-        } else {
-            console.log('this_del_mes is not >= 0, not deleting');
-        }
-
-        showSwipeButtons();
+        // 删除模式到这里就结束：下面的保存和扩展的处理在网慢时要好几秒，以前这期间一直算「删除模式」，
+        // 小铅笔点了没反应、滑动按钮不出来，再开一次删除也会被这次收尾打断。
+        const firstDeleted = this_del_mes;
         this_del_mes = -1;
         is_delete_mode = false;
+
+        if (firstDeleted >= 0) {
+            for (let i = (chat.length - 1); i >= firstDeleted; i--) {
+                deleteItemizedPromptForMessage(i);
+            }
+            chatElement.find(`.mes[mesid="${firstDeleted}"]`).nextAll('div').remove();
+            chatElement.find(`.mes[mesid="${firstDeleted}"]`).remove();
+            chat.length = firstDeleted;
+            chat_metadata.tainted = true;
+            chatElement.find('.mes').removeClass('last_mes');
+            chatElement.find('.mes').last().addClass('last_mes');
+            showSwipeButtons();
+            chatElement.scrollTop(chatElement[0].scrollHeight);
+            await saveChatConditional();
+            await eventSource.emit(event_types.MESSAGE_DELETED, chat.length);
+        } else {
+            console.log('this_del_mes is not >= 0, not deleting');
+            showSwipeButtons();
+        }
     });
 
     $('#main_api').on('change', async function () {

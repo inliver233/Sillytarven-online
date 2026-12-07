@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { ChatSaveRunner } from '../public/scripts/util/chat-save-runner.js';
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+/** A save that finishes when told to; records how the chat looked when each save started */
+function manualSaves(chat) {
+    const started = [];
+    const pending = [];
+    return {
+        started,
+        save: () => {
+            started.push(chat.length);
+            return new Promise(resolve => pending.push(resolve));
+        },
+        finish: (saved = true) => pending.shift()(saved),
+    };
+}
+
+test('a single request saves once, after the start pause', async () => {
+    const states = [];
+    let saves = 0;
+    const runner = new ChatSaveRunner({ save: async () => { saves++; return true; }, onSavingChange: saving => states.push(saving), startDelayMs: 20 });
+    const request = runner.request();
+    assert.equal(runner.pending, true);
+    assert.equal(saves, 0);
+    assert.deepEqual(states, [], 'not saving during the start pause');
+    assert.equal(await request, true);
+    assert.equal(saves, 1);
+    assert.deepEqual(states, [true, false]);
+    assert.equal(runner.pending, false);
+});
+
+test('requests during the start pause are part of the save that follows it', async () => {
+    let saves = 0;
+    const runner = new ChatSaveRunner({ save: async () => { saves++; return true; }, startDelayMs: 30 });
+    const results = await Promise.all([runner.request(), runner.request(), runner.request()]);
+    assert.deepEqual(results, [true, true, true]);
+    assert.equal(saves, 1);
+});
+
+test('changes made while a slow save runs are saved by one more save right after it', async () => {
+    const chat = ['a', 'b', 'c'];
+    const states = [];
+    const saves = manualSaves(chat);
+    const runner = new ChatSaveRunner({ save: saves.save, onSavingChange: saving => states.push(saving), startDelayMs: 0 });
+
+    const first = runner.request();
+    await sleep(10);
+    assert.deepEqual(saves.started, [3]);
+
+    // Two changes while the first save is still on its way (it took over a second before: both were dropped)
+    chat.pop();
+    const second = runner.request();
+    chat.pop();
+    const third = runner.request();
+    await sleep(10);
+    assert.deepEqual(saves.started, [3], 'saves do not overlap');
+
+    saves.finish(true);
+    await sleep(10);
+    assert.deepEqual(saves.started, [3, 1], 'one follow-up save, with the chat as it is then');
+    assert.deepEqual(states, [true], 'still saving between the two');
+    saves.finish(true);
+    assert.deepEqual(await Promise.all([first, second, third]), [true, true, true]);
+    assert.deepEqual(states, [true, false]);
+    assert.equal(runner.pending, false);
+});
+
+test('callers get the result of the save that covers them', async () => {
+    const saves = manualSaves([]);
+    const runner = new ChatSaveRunner({ save: saves.save, startDelayMs: 0 });
+    const first = runner.request();
+    await sleep(5);
+    const second = runner.request();
+    saves.finish(true);
+    await sleep(5);
+    saves.finish(false);
+    assert.equal(await first, false, 'the run ended with a failed save');
+    assert.equal(await second, false);
+});
+
+test('a save that throws counts as not saved, and the next request starts a new save', async () => {
+    let calls = 0;
+    const runner = new ChatSaveRunner({ save: async () => { if (++calls === 1) throw new Error('offline'); return true; }, startDelayMs: 0 });
+    assert.equal(await runner.request(), false);
+    assert.equal(runner.pending, false);
+    assert.equal(await runner.request(), true);
+    assert.equal(calls, 2);
+});
+
+test('a caller stops waiting for a stuck save, which still gets its follow-up', async () => {
+    const saves = manualSaves([]);
+    const runner = new ChatSaveRunner({ save: saves.save, startDelayMs: 0, waitMs: 40 });
+    const first = runner.request();
+    await sleep(5);
+    assert.equal(await runner.request(), false, 'gave up waiting');
+    assert.equal(runner.pending, true);
+    saves.finish(true);
+    await sleep(5);
+    assert.equal(saves.started.length, 2, 'the follow-up save still runs');
+    saves.finish(true);
+    assert.equal(await first, true);
+});
