@@ -22,6 +22,12 @@ import { color, getConfigValue } from '../util.js';
  */
 const HTTP_ONLY_GIT_CONFIG = Object.freeze(['protocol.allow=never', 'protocol.https.allow=always', 'protocol.http.allow=always']);
 const GIT_TIMEOUT = Object.freeze({ block: 5 * 60 * 1000 });
+/**
+ * A repository can contain symbolic links to any path, and an extension's files are sent to the
+ * browser: a link to another user's data or to the server's secrets would hand them out. With this
+ * setting git writes a link as a small plain file holding the link's target instead.
+ */
+const NO_SYMLINKS_GIT_CONFIG = 'core.symlinks=false';
 
 /**
  * Local repositories are only for tests and single-user setups (`extensions.allowLocalRepositories`).
@@ -41,12 +47,12 @@ const PROTOCOL_OVERRIDE = Object.freeze({ allowUnsafeProtocolOverride: true });
 
 /** @returns {import('simple-git').SimpleGitOptions} Options for git work in an extension folder */
 function getGitOptions() {
-    return { timeout: GIT_TIMEOUT, config: getGitProtocolConfig(), unsafe: PROTOCOL_OVERRIDE };
+    return { timeout: GIT_TIMEOUT, config: [NO_SYMLINKS_GIT_CONFIG, ...getGitProtocolConfig()], unsafe: PROTOCOL_OVERRIDE };
 }
 
 /** @returns {Partial<import('simple-git').SimpleGitOptions>} Options for cloning a new extension */
 function getInstallGitOptions() {
-    return { config: ['http.followRedirects=false', ...getGitProtocolConfig()], unsafe: PROTOCOL_OVERRIDE };
+    return { config: ['http.followRedirects=false', NO_SYMLINKS_GIT_CONFIG, ...getGitProtocolConfig()], unsafe: PROTOCOL_OVERRIDE };
 }
 const activeExtensionInstalls = new Set();
 /** Serializes git work on one extension folder (checks, updates, branch changes, compaction, deletion). */

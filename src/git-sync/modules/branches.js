@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import git from 'isomorphic-git';
-import { applyCommitToWorkTree, createSafetyPoint, currentBranch, headOid, readSettings } from '../repo.js';
+import { applyCommitToWorkTree, createSafetyPoint, currentBranch, headOid, readSettings, workTreeFs } from '../repo.js';
 import { planMerge, writeMergeCommit } from '../merge.js';
 
 const BRANCH_NAME = /^(?!.*\.\.)(?!.*\/\/)(?!\/)(?!.*\/$)(?!.*\.lock$)[\w.\-/一-龥]{1,100}$/;
@@ -110,7 +110,7 @@ export default {
             if (request.body?.checkout) {
                 const settings = readSettings(ctx);
                 await createSafetyPoint(ctx, settings, `切换到分支 ${name} 之前`, api.author(request, settings));
-                await git.checkout({ fs, dir: ctx.dir, gitdir: ctx.gitdir, ref: name, force: true, cache: ctx.cache });
+                await git.checkout({ fs: workTreeFs, dir: ctx.dir, gitdir: ctx.gitdir, ref: name, force: true, cache: ctx.cache });
                 await api.afterWorkTreeChange(request);
                 return { name, oid: start, reload: true };
             }
@@ -135,7 +135,7 @@ export default {
                 return { branch: localName, reload: true };
             }
             await createSafetyPoint(ctx, settings, `切换到分支 ${name} 之前`, api.author(request, settings));
-            await git.checkout({ fs, dir: ctx.dir, gitdir: ctx.gitdir, ref: name, force: true, cache: ctx.cache });
+            await git.checkout({ fs: workTreeFs, dir: ctx.dir, gitdir: ctx.gitdir, ref: name, force: true, cache: ctx.cache });
             await api.afterWorkTreeChange(request);
             return { branch: name, reload: true };
         }));

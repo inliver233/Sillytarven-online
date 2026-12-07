@@ -17,7 +17,7 @@ import sanitize from 'sanitize-filename';
 import ipMatching from 'ip-matching';
 
 import { USER_DIRECTORY_TEMPLATE, DEFAULT_USER, PUBLIC_DIRECTORIES, SETTINGS_FILE, UPLOADS_DIRECTORY } from './constants.js';
-import { getConfigValue, color, delay, generateTimestamp, isPathUnderParent, safeCopySync, setPermissionsSync } from './util.js';
+import { getConfigValue, color, delay, generateTimestamp, safeCopySync, setPermissionsSync } from './util.js';
 import { readSecret, writeSecret } from './endpoints/secrets.js';
 import { getContentOfType } from './endpoints/content-manager.js';
 import systemMonitor from './system-monitor.js';
@@ -26,6 +26,7 @@ import { isStcontrolEnabled } from './stcontrol.js';
 import { isKeeperWorker } from './process-lifecycle.js';
 import { filterValidIpPatterns, getIpFromRequest } from './express-common.js';
 import { extensionsEnabledFeatureGuard } from './endpoints/extensions.js';
+import { resolveServedFile } from './served-file.js';
 
 export const KEY_PREFIX = 'user:';
 const AVATAR_PREFIX = 'avatar:';
@@ -1388,17 +1389,14 @@ function createRouteHandler(directoryFn) {
         try {
             const directory = directoryFn(req);
             const filePath = decodeURIComponent(req.params[0]);
-            const fullPath = path.join(directory, filePath);
-            if (!isPathUnderParent(directory, path.resolve(fullPath))) {
-                return res.sendStatus(403);
-            }
-            const exists = fs.existsSync(fullPath);
-            if (!exists) {
-                return res.sendStatus(404);
+            // The file's real location (after symbolic links) must be inside the folder
+            const served = resolveServedFile(directory, filePath);
+            if (served.status) {
+                return res.sendStatus(served.status);
             }
 
             res.vary('Cookie');
-            return res.sendFile(filePath, { root: directory, headers: { 'Cache-Control': PRIVATE_CACHE_CONTROL } });
+            return res.sendFile(served.file, { root: served.root, headers: { 'Cache-Control': PRIVATE_CACHE_CONTROL } });
         } catch (error) {
             return res.sendStatus(500);
         }
@@ -1416,22 +1414,22 @@ function createExtensionsRouteHandler(directoryFn) {
             const directory = directoryFn(req);
             const filePath = decodeURIComponent(req.params[0]);
 
-            const localPath = path.join(directory, filePath);
-            if (!isPathUnderParent(directory, path.resolve(localPath))) {
+            // An extension repository can contain symbolic links to any path on the server:
+            // only files that really are inside the extensions folder are sent.
+            const local = resolveServedFile(directory, filePath);
+            if (local.status === 403) {
                 return res.sendStatus(403);
             }
-            const existsLocal = fs.existsSync(localPath);
-            if (existsLocal) {
-                return res.sendFile(filePath, { root: directory });
+            if (!local.status) {
+                return res.sendFile(local.file, { root: local.root });
             }
 
-            const globalPath = path.join(PUBLIC_DIRECTORIES.globalExtensions, filePath);
-            if (!isPathUnderParent(PUBLIC_DIRECTORIES.globalExtensions, path.resolve(globalPath))) {
+            const global = resolveServedFile(PUBLIC_DIRECTORIES.globalExtensions, filePath);
+            if (global.status === 403) {
                 return res.sendStatus(403);
             }
-            const existsGlobal = fs.existsSync(globalPath);
-            if (existsGlobal) {
-                return res.sendFile(filePath, { root: PUBLIC_DIRECTORIES.globalExtensions });
+            if (!global.status) {
+                return res.sendFile(global.file, { root: global.root });
             }
 
             return res.sendStatus(404);

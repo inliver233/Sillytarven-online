@@ -766,6 +766,32 @@ async function pruneSafetyPoints(ctx) {
 // ---------------------------------------------------------------------------
 
 /**
+ * File system used when a commit is written into a user's data.
+ *
+ * A commit (pulled or imported from any remote) can contain symbolic links to any path. Written
+ * as real links into the user's data they would let that user read whatever the server can read
+ * (the files of a link's target are served like the user's own) and write wherever it can write.
+ * So a link is written as a plain file holding the link's target, as git itself does with
+ * core.symlinks=false, and a link that is already in the way is replaced, not written through.
+ */
+const workTreePromises = Object.create(fs.promises);
+async function removeLink(filepath) {
+    const stat = await fs.promises.lstat(filepath).catch(() => null);
+    if (stat?.isSymbolicLink()) {
+        await fs.promises.unlink(filepath);
+    }
+}
+workTreePromises.symlink = async (target, filepath) => {
+    await removeLink(filepath);
+    await fs.promises.writeFile(filepath, String(target));
+};
+workTreePromises.writeFile = async (filepath, ...rest) => {
+    await removeLink(filepath);
+    return fs.promises.writeFile(filepath, ...rest);
+};
+export const workTreeFs = Object.freeze({ promises: workTreePromises });
+
+/**
  * Replaces the tracked data with a commit's content (after a safety point), optionally only some paths.
  * Untracked and excluded files (secrets, extensions when not tracked, ...) are left alone.
  * @param {RepoContext} ctx
@@ -774,7 +800,7 @@ async function pruneSafetyPoints(ctx) {
  */
 export async function applyCommitToWorkTree(ctx, oid, { paths, moveBranch } = {}) {
     if (paths?.length) {
-        await git.checkout({ fs, dir: ctx.dir, gitdir: ctx.gitdir, ref: oid, filepaths: paths, force: true, noUpdateHead: true, cache: ctx.cache });
+        await git.checkout({ fs: workTreeFs, dir: ctx.dir, gitdir: ctx.gitdir, ref: oid, filepaths: paths, force: true, noUpdateHead: true, cache: ctx.cache });
         // The index keeps HEAD's view so restored files show up as changes to record.
         for (const filepath of paths) {
             await git.resetIndex({ fs, dir: ctx.dir, gitdir: ctx.gitdir, filepath, cache: ctx.cache }).catch(() => {});
@@ -784,9 +810,9 @@ export async function applyCommitToWorkTree(ctx, oid, { paths, moveBranch } = {}
     }
     if (moveBranch) {
         await git.writeRef({ fs, gitdir: ctx.gitdir, ref: `refs/heads/${moveBranch}`, value: oid, force: true });
-        await git.checkout({ fs, dir: ctx.dir, gitdir: ctx.gitdir, ref: moveBranch, force: true, cache: ctx.cache });
+        await git.checkout({ fs: workTreeFs, dir: ctx.dir, gitdir: ctx.gitdir, ref: moveBranch, force: true, cache: ctx.cache });
     } else {
-        await git.checkout({ fs, dir: ctx.dir, gitdir: ctx.gitdir, ref: oid, force: true, cache: ctx.cache });
+        await git.checkout({ fs: workTreeFs, dir: ctx.dir, gitdir: ctx.gitdir, ref: oid, force: true, cache: ctx.cache });
     }
     dropChatRevisions(ctx, null);
 }
