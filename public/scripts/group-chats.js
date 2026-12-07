@@ -104,7 +104,7 @@ import {
     noteChatSaved,
     scheduleChangedChatReload,
 } from '../script.js';
-import { isOwnRevisionConflict, sendWithRetry } from './util/save-retry.js';
+import { isOwnRevisionConflict, saveAttemptTimeoutMs, sendWithRetry } from './util/save-retry.js';
 import { printTagList, createTagMapFromList, applyTagsOnCharacterSelect, tag_map, applyTagsOnGroupSelect, printTagFilters, tag_filter_type } from './tags.js';
 import { FILTER_TYPES, FilterHelper } from './filters.js';
 import { isExternalMediaAllowed } from './chats.js';
@@ -832,7 +832,7 @@ async function saveGroupChat(groupId, shouldSaveGroup, force = false) {
                 headers: withOwnChatWriteHeader(getRequestHeaders()),
                 body: saveRequest.body,
             });
-            response = await sendWithRetry(() => fetch(saveRequest.url, request));
+            response = await sendWithRetry(signal => fetch(saveRequest.url, { ...request, signal }), { timeoutMs: saveAttemptTimeoutMs(request.body) });
         } catch (error) {
             prepared?.rollback();
             throw error;

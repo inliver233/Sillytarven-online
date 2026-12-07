@@ -297,7 +297,7 @@ import { ChatHydrationSession, copyMessageForPrompt } from './scripts/chat-hydra
 import { scrollCoordinator, ScrollPriority } from './scripts/util/scroll-coordinator.js';
 import { drawerSwitchCoordinator, getInlineDrawerDuration } from './scripts/util/drawer-switch-coordinator.js';
 import { requireSettingsSaveSuccess, SettingsSaveQueue, SettingsSaveTracker } from './scripts/util/settings-save-tracker.js';
-import { isOwnRevisionConflict, sendWithRetry } from './scripts/util/save-retry.js';
+import { isOwnRevisionConflict, saveAttemptTimeoutMs, sendWithRetry } from './scripts/util/save-retry.js';
 import { ChatSaveRunner } from './scripts/util/chat-save-runner.js';
 import { applyStreamFadeIn, StreamRenderBuffer } from './scripts/util/stream-fadein.js';
 import { initDomHandlers } from './scripts/dom-handlers.js';
@@ -495,11 +495,23 @@ let chatHistoryInsertionToken = null;
 let chatSaveTimeout;
 let importFlashTimeout;
 export let isChatSaving = false;
+/** @type {JQuery<HTMLElement>|null} 保存慢时的提示 */
+let slowChatSaveToast = null;
 // 保存一个接一个地跑。正在保存时又要保存（网慢时一次保存连同重试要好几秒），不再等 1 秒就放弃，
 // 而是在这次之后紧接着再存一次（存的是那时的内容）。
 const chatSaveRunner = new ChatSaveRunner({
     save: saveOpenChatOnce,
     onSavingChange: saving => { isChatSaving = saving; },
+    // 保存好几秒还没完（网络差）：说一声，免得发送按钮等着保存时不知道在等什么
+    onSlowChange: slow => {
+        if (slowChatSaveToast) {
+            toastr.clear(slowChatSaveToast);
+            slowChatSaveToast = null;
+        }
+        if (slow) {
+            slowChatSaveToast = toastr.info(t`The connection is slow. Please wait…`, t`Still saving the chat`, { timeOut: 0, extendedTimeOut: 0, tapToDismiss: false });
+        }
+    },
 });
 let chat_create_date = '';
 let firstRun = false;
@@ -8698,7 +8710,7 @@ async function saveChatTail(options = {}) {
         headers: getRequestHeaders(),
         body,
     });
-    const result = await sendWithRetry(() => fetch('/api/chats/save-tail', request));
+    const result = await sendWithRetry(signal => fetch('/api/chats/save-tail', { ...request, signal }), { timeoutMs: saveAttemptTimeoutMs(request.body) });
 
     let errorData = null;
     let savedRevision = null;
@@ -8796,7 +8808,7 @@ async function saveChatPatch({ session, messages, header, force = false }) {
             headers: getRequestHeaders(),
             body: prepared.body,
         });
-        result = await sendWithRetry(() => fetch(`${session.baseUrl}/save-patch`, request));
+        result = await sendWithRetry(signal => fetch(`${session.baseUrl}/save-patch`, { ...request, signal }), { timeoutMs: saveAttemptTimeoutMs(request.body) });
     } catch (error) {
         prepared.rollback();
         throw error;
@@ -9097,7 +9109,7 @@ export async function saveChat({ chatName, withMetadata, mesId, force = false, c
             }),
         });
         // 网络抖一下自动重试；回应丢了的那次（其实存上了）重试时按带去的版本号认出来
-        const result = await sendWithRetry(() => fetch('/api/chats/save', saveChatRequest));
+        const result = await sendWithRetry(signal => fetch('/api/chats/save', { ...saveChatRequest, signal }), { timeoutMs: saveAttemptTimeoutMs(saveChatRequest.body) });
 
         const errorData = result.ok ? null : await result.json();
         if (result.ok || isOwnRevisionConflict(result, errorData, nextRevision)) {
@@ -9973,7 +9985,7 @@ export async function saveSettings(loopCounter = 0) {
                     cache: 'no-cache',
                 });
                 // 网络抖一下自动重试（整份覆盖，重发同一份没有副作用）
-                const response = await sendWithRetry(() => fetch('/api/settings/save', saveSettingsRequest));
+                const response = await sendWithRetry(signal => fetch('/api/settings/save', { ...saveSettingsRequest, signal }), { timeoutMs: saveAttemptTimeoutMs(saveSettingsRequest.body) });
                 await requireSettingsSaveSuccess(response);
             } catch (error) {
                 // 可能其实存上了（回应丢了），服务器上是哪份说不准

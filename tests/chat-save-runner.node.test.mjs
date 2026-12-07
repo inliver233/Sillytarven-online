@@ -104,3 +104,23 @@ test('a caller stops waiting for a stuck save, which still gets its follow-up', 
     saves.finish(true);
     assert.equal(await first, true);
 });
+
+test('a save that takes long is announced as slow, and the notice is withdrawn when it ends', async () => {
+    const saves = manualSaves([]);
+    const slow = [];
+    const runner = new ChatSaveRunner({ save: saves.save, onSlowChange: value => slow.push(value), startDelayMs: 0, slowAfterMs: 30 });
+    const request = runner.request();
+    await sleep(10);
+    assert.deepEqual(slow, []);
+    await sleep(40);
+    assert.deepEqual(slow, [true]);
+    saves.finish(true);
+    assert.equal(await request, true);
+    assert.deepEqual(slow, [true, false]);
+
+    // A quick save says nothing
+    const quick = new ChatSaveRunner({ save: async () => true, onSlowChange: value => slow.push(value), startDelayMs: 0, slowAfterMs: 30 });
+    await quick.request();
+    await sleep(50);
+    assert.deepEqual(slow, [true, false]);
+});

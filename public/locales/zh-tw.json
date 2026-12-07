@@ -2775,5 +2775,7 @@
     "Loading chat…": "正在載入聊天…",
     "Bulk Delete": "批次刪除",
     "Deleting ${0} character(s)…": "正在刪除 ${0} 個角色…",
-    "Your username:": "你的帳號 ID（請原樣輸入）："
+    "Your username:": "你的帳號 ID（請原樣輸入）：",
+    "Still saving the chat": "聊天還在儲存",
+    "The connection is slow. Please wait…": "網路較慢，請稍候…"
 }
