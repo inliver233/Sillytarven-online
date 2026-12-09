@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 
+import { getCharacterForm } from './character-list-budget.js';
+
 /**
  * Character list deltas: the browser keeps the cards it has already downloaded and sends their
  * versions; the server sends only the cards whose file changed since. The browser rebuilds the
@@ -39,20 +41,20 @@ const CODE_TAG = (() => {
 
 /**
  * Version of one card file for one user. Any write, restore, replace or rename changes it, and
- * so does the entry turning from complete into a summary or back (see character-list-budget.js):
- * the browser must not keep the other form.
+ * so does the entry changing form (complete, summary, minimal: see character-list-budget.js):
+ * the browser must not keep another form.
  * @param {string} userKey Trusted user key
  * @param {string} fileName Card file name
  * @param {import('./character-list-cache.js').CharacterFileStats|undefined} stats File stats
- * @param {boolean} [summary] The entry is a summary of the card
+ * @param {'complete'|'summary'|'minimal'} [form] Form of the list entry
  * @returns {string} Version, or '' when unknown (never reused)
  */
-export function getCharacterVersion(userKey, fileName, stats, summary = false) {
+export function getCharacterVersion(userKey, fileName, stats, form = 'complete') {
     if (!stats) {
         return '';
     }
     return crypto.createHash('sha256')
-        .update([CODE_TAG, userKey, fileName, stats.size, stats.mtimeMs, stats.ctimeMs, stats.ino, summary ? 'summary' : 'complete'].join('\0'))
+        .update([CODE_TAG, userKey, fileName, stats.size, stats.mtimeMs, stats.ctimeMs, stats.ino, form].join('\0'))
         .digest('base64url')
         .slice(0, 22);
 }
@@ -93,7 +95,7 @@ export function buildCharacterListDelta(characters, fileStats, userKey, known) {
     let reused = 0;
     for (const character of characters) {
         const avatar = String(character.avatar);
-        const version = character[VOLATILE_CHARACTER] ? '' : getCharacterVersion(userKey, avatar, fileStats?.get(avatar), character.shallow === true);
+        const version = character[VOLATILE_CHARACTER] ? '' : getCharacterVersion(userKey, avatar, fileStats?.get(avatar), getCharacterForm(character));
         const reuse = version !== '' && known.get(avatar) === version;
         list.push([avatar, version, character.chat_size, character.date_last_chat, reuse ? 0 : 1]);
         if (reuse) {

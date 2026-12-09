@@ -104,18 +104,23 @@ test('a library over the budget lists its largest cards as summaries and still s
     assert.equal(JSON.parse(entries.small.json_data).data.extensions.tavern_helper.scripts[0].content.length, sizes.small);
     assert.equal(entries.medium.description, 'description of medium');
 
-    // Summaries: what the list shows and nothing heavy
-    const summary = entries.bundle;
-    assert.equal(summary.avatar, 'bundle.png');
-    assert.equal(summary.chat, 'bundle - chat');
-    assert.equal(summary.data.creator_notes, 'notes of bundle');
-    assert.equal(summary.data.character_version, '1.0');
-    assert.deepEqual(summary.data.tags, ['tag']);
-    assert.equal(summary.data.extensions.world, 'bundle-world');
-    assert.equal(summary.json_data, undefined);
-    assert.equal(summary.data.extensions.tavern_helper, undefined);
-    assert.equal(summary.data.character_book, undefined);
-    assert.ok(JSON.stringify(summary).length < 1000, `${JSON.stringify(summary).length} characters`);
+    // Summaries: what the list shows and the card's own texts, nothing heavy and no extension data in part
+    for (const name of ['bundle', 'large']) {
+        const summary = entries[name];
+        assert.equal(summary.avatar, `${name}.png`);
+        assert.equal(summary.chat, `${name} - chat`);
+        assert.equal(summary.data.creator_notes, `notes of ${name}`);
+        assert.equal(summary.data.character_version, '1.0');
+        assert.deepEqual(summary.data.tags, ['tag']);
+        assert.equal(summary.description, `description of ${name}`);
+        assert.equal(summary.first_mes, `hello from ${name}`);
+        assert.equal(summary.data.description, `description of ${name}`);
+        assert.deepEqual(Object.keys(summary.data.extensions).sort(), ['fav', 'world']);
+        assert.equal(summary.data.extensions.world, `${name}-world`);
+        assert.equal(summary.json_data, undefined);
+        assert.equal(summary.data.character_book, undefined);
+        assert.ok(JSON.stringify(summary).length < 1500, `${JSON.stringify(summary).length} characters`);
+    }
     assert.ok(JSON.stringify(list).length < 24000 + 4000, `list is ${JSON.stringify(list).length} characters`);
 
     // Opening a summarized character gets the whole card

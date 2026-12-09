@@ -682,18 +682,79 @@ const toShallow = (character) => {
     };
 };
 
+/** A text of a card stays in its summary up to this size (characters of JSON)... */
+const SUMMARY_FIELD_CHARS = 20_000;
+/** ...and a summary takes texts, smallest first, up to this size. */
+const SUMMARY_CHARS = 64_000;
 /**
- * List entry of a card that is not sent whole: the shallow entry, which the page completes when
- * the character is opened. Unlike in lazy mode the list still goes out as a delta, so the entry
- * keeps the mark of a card that reads differently every time.
+ * What a summary keeps besides the shallow entry: the card's own texts. Extension data and the
+ * embedded lorebook are left out as a whole, never in part: code that sees some of an
+ * extension's fields without the others could take the card for something it is not.
+ */
+const SUMMARY_FIELDS = Object.freeze(['spec', 'spec_version', 'description', 'personality', 'scenario', 'first_mes', 'mes_example', 'creatorcomment', 'talkativeness']);
+const SUMMARY_DATA_FIELDS = Object.freeze(['description', 'personality', 'scenario', 'first_mes', 'mes_example', 'system_prompt', 'post_history_instructions', 'alternate_greetings', 'group_only_greetings', 'nickname', 'source', 'creation_date', 'modification_date']);
+
+/**
+ * Copies the listed fields of `source` that `target` lacks and that are light, smallest first, while there is room.
+ * @param {object|undefined} source Part of a complete entry
+ * @param {object} target The same part of its summary
+ * @param {readonly string[]} keys Fields a summary may keep
+ * @param {number} room Characters of JSON the summary may still take
+ * @returns {number} Room left
+ */
+const copyLightFields = (source, target, keys, room) => {
+    if (!source || typeof source !== 'object' || Array.isArray(source)) {
+        return room;
+    }
+    const fields = [];
+    for (const key of keys) {
+        if (key in target || !Object.hasOwn(source, key)) {
+            continue;
+        }
+        const size = JSON.stringify(source[key])?.length;
+        if (size !== undefined && size <= SUMMARY_FIELD_CHARS) {
+            fields.push({ key, size: size + key.length + 4 });
+        }
+    }
+    fields.sort((left, right) => left.size - right.size);
+    for (const { key, size } of fields) {
+        if (size > room) {
+            break;
+        }
+        target[key] = source[key];
+        room -= size;
+    }
+    return room;
+};
+
+/**
+ * Minimal list entry of a card that is not sent whole: the shallow entry, which the page
+ * completes when the character is opened. Unlike in lazy mode the list still goes out as a
+ * delta, so the entry keeps the mark of a card that reads differently every time.
+ * @param {object} character Complete list entry or summary
+ * @returns {{shallow: true, [key: string]: any}} Minimal entry
+ */
+const minimizeCharacter = (character) => {
+    const minimal = toShallow(character);
+    if (character[VOLATILE_CHARACTER]) {
+        minimal[VOLATILE_CHARACTER] = true;
+    }
+    return minimal;
+};
+
+/**
+ * Summary of a card that is not sent whole: the shallow entry plus the card's own texts
+ * (description, greetings, examples...). It lacks what makes cards heavy (extension data such
+ * as embedded scripts and regex scripts, the lorebook, the raw text), so the list can still be
+ * searched by description and code that reads other characters gets the usual texts.
  * @param {object} character Complete list entry
  * @returns {{shallow: true, [key: string]: any}} Summary entry
  */
 const summarizeCharacter = (character) => {
-    const summary = toShallow(character);
-    if (character[VOLATILE_CHARACTER]) {
-        summary[VOLATILE_CHARACTER] = true;
-    }
+    const summary = minimizeCharacter(character);
+    const room = copyLightFields(character, summary, SUMMARY_FIELDS, SUMMARY_CHARS);
+    copyLightFields(character.data, summary.data, SUMMARY_DATA_FIELDS, room);
+    summary[CHARACTER_COST] = JSON.stringify(summary).length;
     return summary;
 };
 
@@ -1883,7 +1944,7 @@ router.post('/all', async function (request, response) {
                 cacheObserver: state => performanceTimer.increment(`cache-${state}`),
             }),
             // A library over the budget lists its largest cards as summaries
-            finalize: characters => useShallowCharacters ? characters : applyCharacterListBudget(characters, characterListBudget, summarizeCharacter).characters,
+            finalize: characters => useShallowCharacters ? characters : applyCharacterListBudget(characters, characterListBudget, { summarize: summarizeCharacter, minimize: minimizeCharacter }).characters,
         }));
         performanceTimer.setCounter('files', result.fileCount);
         performanceTimer.setCounter('concurrency', result.concurrency);
