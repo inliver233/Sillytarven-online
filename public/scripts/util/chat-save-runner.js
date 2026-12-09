@@ -24,11 +24,11 @@ export class ChatSaveRunner {
      * @param {(saving: boolean) => void} [options.onSavingChange] Told when saving starts and when everything asked for is saved
      * @param {number} [options.startDelayMs] Pause before the first save of a run (saves asked for meanwhile are part of it)
      * @param {number} [options.waitMs] How long a caller waits for a run that is already going on
-     * @param {(slow: boolean) => void} [options.onSlowChange] Told when saving has taken slowAfterMs, and when that save is over
-     * @param {number} [options.slowAfterMs] Saving for this long counts as slow (the connection is bad)
+     * @param {(slow: boolean) => void} [options.onSlowChange] Told when one save has taken slowAfterMs, and when saving is over
+     * @param {number} [options.slowAfterMs] One save taking this long counts as slow (the connection is bad)
      * @param {(ms: number) => Promise<void>} [options.delay] Timer (tests)
      */
-    constructor({ save, onSavingChange = () => undefined, onSlowChange = () => undefined, startDelayMs = 100, waitMs = 60_000, slowAfterMs = 8_000, delay = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
+    constructor({ save, onSavingChange = () => undefined, onSlowChange = () => undefined, startDelayMs = 100, waitMs = 60_000, slowAfterMs = 12_000, delay = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
         this.#save = save;
         this.#onSavingChange = onSavingChange;
         this.#onSlowChange = onSlowChange;
@@ -78,10 +78,15 @@ export class ChatSaveRunner {
             await this.#delay(this.#startDelayMs);
             saving = true;
             this.#onSavingChange(true);
-            slowTimer = setTimeout(() => { slow = true; this.#onSlowChange(true); }, this.#slowAfterMs);
             do {
                 // Whatever was asked for up to here is in the save that starts now
                 this.#again = false;
+                // Slow means one save that takes long. Several ordinary saves in a row (extensions ask for
+                // more while one runs) on a phone connection added up to it after nearly every reply.
+                clearTimeout(slowTimer);
+                if (!slow) {
+                    slowTimer = setTimeout(() => { slow = true; this.#onSlowChange(true); }, this.#slowAfterMs);
+                }
                 try {
                     saved = Boolean(await this.#save());
                 } catch (error) {

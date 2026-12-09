@@ -124,3 +124,32 @@ test('a save that takes long is announced as slow, and the notice is withdrawn w
     await sleep(50);
     assert.deepEqual(slow, [true, false]);
 });
+
+test('several ordinary saves in a row are not announced as slow, however long they take together', async () => {
+    const saves = manualSaves([]);
+    const slow = [];
+    const runner = new ChatSaveRunner({ save: saves.save, onSlowChange: value => slow.push(value), startDelayMs: 0, slowAfterMs: 40 });
+    const requests = [runner.request()];
+    // Each save takes 25 ms and another one is asked for while it runs: 100 ms of saving in all
+    for (let round = 0; round < 4; round++) {
+        await sleep(15);
+        if (round < 3) requests.push(runner.request());
+        await sleep(10);
+        saves.finish(true);
+        await sleep(1);
+    }
+    assert.deepEqual(await Promise.all(requests), [true, true, true, true]);
+    assert.equal(saves.started.length, 4);
+    assert.deepEqual(slow, []);
+
+    // A slow save among them is still announced, and the notice stays until saving is over
+    const second = [runner.request()];
+    await sleep(10);
+    second.push(runner.request());
+    saves.finish(true);
+    await sleep(60);
+    assert.deepEqual(slow, [true], 'the second save alone took longer than the limit');
+    saves.finish(true);
+    assert.deepEqual(await Promise.all(second), [true, true]);
+    assert.deepEqual(slow, [true, false]);
+});
