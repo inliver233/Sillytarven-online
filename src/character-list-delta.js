@@ -38,18 +38,21 @@ const CODE_TAG = (() => {
 })();
 
 /**
- * Version of one card file for one user. Any write, restore, replace or rename changes it.
+ * Version of one card file for one user. Any write, restore, replace or rename changes it, and
+ * so does the entry turning from complete into a summary or back (see character-list-budget.js):
+ * the browser must not keep the other form.
  * @param {string} userKey Trusted user key
  * @param {string} fileName Card file name
  * @param {import('./character-list-cache.js').CharacterFileStats|undefined} stats File stats
+ * @param {boolean} [summary] The entry is a summary of the card
  * @returns {string} Version, or '' when unknown (never reused)
  */
-export function getCharacterVersion(userKey, fileName, stats) {
+export function getCharacterVersion(userKey, fileName, stats, summary = false) {
     if (!stats) {
         return '';
     }
     return crypto.createHash('sha256')
-        .update([CODE_TAG, userKey, fileName, stats.size, stats.mtimeMs, stats.ctimeMs, stats.ino].join('\0'))
+        .update([CODE_TAG, userKey, fileName, stats.size, stats.mtimeMs, stats.ctimeMs, stats.ino, summary ? 'summary' : 'complete'].join('\0'))
         .digest('base64url')
         .slice(0, 22);
 }
@@ -78,7 +81,7 @@ export function readKnownVersions(body) {
 
 /**
  * Build a delta response body.
- * @param {object[]} characters Full character list entries
+ * @param {object[]} characters Character list entries (complete cards or summaries)
  * @param {Map<string, import('./character-list-cache.js').CharacterFileStats>|undefined} fileStats Stats by file name
  * @param {string} userKey Trusted user key
  * @param {Map<string, string>} known Versions the browser holds
@@ -90,7 +93,7 @@ export function buildCharacterListDelta(characters, fileStats, userKey, known) {
     let reused = 0;
     for (const character of characters) {
         const avatar = String(character.avatar);
-        const version = character[VOLATILE_CHARACTER] ? '' : getCharacterVersion(userKey, avatar, fileStats?.get(avatar));
+        const version = character[VOLATILE_CHARACTER] ? '' : getCharacterVersion(userKey, avatar, fileStats?.get(avatar), character.shallow === true);
         const reuse = version !== '' && known.get(avatar) === version;
         list.push([avatar, version, character.chat_size, character.date_last_chat, reuse ? 0 : 1]);
         if (reuse) {

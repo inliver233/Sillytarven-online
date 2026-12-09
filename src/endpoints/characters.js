@@ -30,6 +30,7 @@ import { beginEndpointPerformance } from '../performance-monitor.js';
 import { detectImageFormat } from '../media-validation.js';
 import { CharacterListCache, invalidateCharacterListCache, registerCharacterListCache } from '../character-list-cache.js';
 import { buildCharacterListDelta, CHARACTER_LIST_DELTA_TYPE, readKnownVersions, VOLATILE_CHARACTER } from '../character-list-delta.js';
+import { applyCharacterListBudget, CHARACTER_COST, createCharacterListBudget, estimateCharacterCost } from '../character-list-budget.js';
 import { ArchiveReadError } from '../bounded-zip.js';
 import { FileTransaction } from '../file-transaction.js';
 import { KeyedMutex } from '../keyed-mutex.js';
@@ -52,6 +53,11 @@ const characterListCache = new CharacterListCache({
 });
 registerCharacterListCache(characterListCache);
 const sendCharacterListDeltas = getConfigValue('performance.characterListCache.browserCopies', true, 'boolean');
+// Complete cards the list may carry; beyond it the largest cards are listed as summaries (character-list-budget.js)
+const characterListBudget = createCharacterListBudget({
+    totalBytes: getConfigValue('performance.characterListBudget.totalBytes', 16 * 1024 * 1024, 'number'),
+    cardBytes: getConfigValue('performance.characterListBudget.cardBytes', 2 * 1024 * 1024, 'number'),
+});
 const chatDirStatsCache = new Map();
 const characterImportMutex = new KeyedMutex();
 const CHARACTER_SIZE_OVERHEAD = 2048;
@@ -677,16 +683,32 @@ const toShallow = (character) => {
 };
 
 /**
+ * List entry of a card that is not sent whole: the shallow entry, which the page completes when
+ * the character is opened. Unlike in lazy mode the list still goes out as a delta, so the entry
+ * keeps the mark of a card that reads differently every time.
+ * @param {object} character Complete list entry
+ * @returns {{shallow: true, [key: string]: any}} Summary entry
+ */
+const summarizeCharacter = (character) => {
+    const summary = toShallow(character);
+    if (character[VOLATILE_CHARACTER]) {
+        summary[VOLATILE_CHARACTER] = true;
+    }
+    return summary;
+};
+
+/**
  * processCharacter - Process a given character, read its data and calculate its statistics.
  *
  * @param  {string} item The name of the character.
  * @param  {import('../users.js').UserDirectoryList} directories User directories
  * @param  {object} options Options for the character processing
  * @param  {boolean} options.shallow If true, only return the core character's metadata
+ * @param  {number} [options.maxCompleteBytes] A card whose entry is larger than this is returned as a summary (0: never)
  * @param  {((state: string) => void)|null} [options.cacheObserver] Cache state observer
  * @return {Promise<object>}     A Promise that resolves when the character processing is done.
  */
-const processCharacter = async (item, directories, { shallow, cacheObserver = null }) => {
+const processCharacter = async (item, directories, { shallow, maxCompleteBytes = 0, cacheObserver = null }) => {
     try {
         const imgFile = path.join(directories.characters, item);
         const imgData = await readCharacterData(imgFile, 'png', cacheObserver);
@@ -711,7 +733,12 @@ const processCharacter = async (item, directories, { shallow, cacheObserver = nu
         character.chat_size = chatSize;
         character.date_last_chat = dateLastChat;
         character.data_size = calculateDataSize(jsonObject?.data);
-        return shallow ? toShallow(character) : character;
+        if (shallow) {
+            return toShallow(character);
+        }
+        character[CHARACTER_COST] = estimateCharacterCost(imgData);
+        // Too large to list whole whatever else is in the library: do not even keep it around
+        return maxCompleteBytes > 0 && character[CHARACTER_COST] > maxCompleteBytes ? summarizeCharacter(character) : character;
     } catch (err) {
         console.error(`Could not process character: ${item}`);
 
@@ -1852,8 +1879,11 @@ router.post('/all', async function (request, response) {
             shallow: useShallowCharacters,
             loadCharacter: file => processCharacter(file, request.user.directories, {
                 shallow: useShallowCharacters,
+                maxCompleteBytes: characterListBudget.cardBytes,
                 cacheObserver: state => performanceTimer.increment(`cache-${state}`),
             }),
+            // A library over the budget lists its largest cards as summaries
+            finalize: characters => useShallowCharacters ? characters : applyCharacterListBudget(characters, characterListBudget, summarizeCharacter).characters,
         }));
         performanceTimer.setCounter('files', result.fileCount);
         performanceTimer.setCounter('concurrency', result.concurrency);
@@ -1863,6 +1893,9 @@ router.post('/all', async function (request, response) {
             performanceTimer.setCounter('max-character-ms', result.maxCharacterMs);
         }
         performanceTimer.setCounter('returned', result.characters.length);
+        if (!useShallowCharacters) {
+            performanceTimer.setCounter('summarized', result.characters.reduce((count, character) => count + (character.shallow === true ? 1 : 0), 0));
+        }
         performanceTimer.setCacheState(result.state === 'miss' ? 'miss' : 'hit');
         performanceTimer.startPhase('serialize');
         // The browser holds earlier copies: send only the cards that changed (see character-list-delta.js).

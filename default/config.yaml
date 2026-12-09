@@ -268,6 +268,15 @@ performance:
   # Enables lazy loading of character cards. Improves performances with large card libraries.
   # May have compatibility issues with some extensions.
   lazyLoadCharacters: false
+  # How much complete card data the character list may carry. A list entry holds the whole card,
+  # and cards with embedded scripts run to megabytes: a large library made a list that phones
+  # could not load. Over the budget, the largest cards are listed as summaries and are loaded
+  # in full when opened (like lazyLoadCharacters, but only for those cards). 0 disables a limit.
+  characterListBudget:
+    # All complete cards of one list together
+    totalBytes: 16777216
+    # A single card above this is always listed as a summary
+    cardBytes: 2097152
   # The maximum amount of memory that parsed character cards can use. Set to 0 to disable memory caching.
   memoryCacheCapacity: '100mb'
   # Enables disk caching for character cards. Improves performances with large card libraries.

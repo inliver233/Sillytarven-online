@@ -55,9 +55,10 @@ export class CharacterListCache {
      * @param {string} options.directory Character PNG directory
      * @param {boolean} options.shallow Current response mode
      * @param {(fileName: string) => Promise<object>} options.loadCharacter Existing compatible card loader
+     * @param {(characters: object[]) => object[]} [options.finalize] Last step on a freshly built list, before it is retained
      * @returns {Promise<{characters: object[], state: 'hit'|'miss'|'shared', fileCount: number, failures: number, maxCharacterMs: number, concurrency: number, fileStats: Map<string, CharacterFileStats>}>}
      */
-    async get({ userKey, directory, shallow, loadCharacter }) {
+    async get({ userKey, directory, shallow, loadCharacter, finalize }) {
         const trustedKey = String(userKey);
         const signature = await this.#getSignature(trustedKey, directory);
         const cacheKey = this.#cacheKey(trustedKey, shallow);
@@ -82,8 +83,9 @@ export class CharacterListCache {
                         maxCharacterMs = Math.max(maxCharacterMs, performance.now() - startedAt);
                     }
                 });
+                const characters = loaded.filter(Boolean);
                 return {
-                    characters: loaded.filter(Boolean),
+                    characters: finalize ? finalize(characters) : characters,
                     failures,
                     maxCharacterMs,
                 };
