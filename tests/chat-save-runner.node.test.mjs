@@ -78,8 +78,37 @@ test('callers get the result of the save that covers them', async () => {
     saves.finish(true);
     await sleep(5);
     saves.finish(false);
-    assert.equal(await first, false, 'the run ended with a failed save');
-    assert.equal(await second, false);
+    assert.equal(await first, true, 'its own save went through, whatever happened to the one after it');
+    assert.equal(await second, false, 'the save that covered the second request failed');
+});
+
+test('a caller is released by the save that covers it, while others keep asking for more saves', async () => {
+    const saves = manualSaves([]);
+    const states = [];
+    const runner = new ChatSaveRunner({ save: saves.save, onSavingChange: saving => states.push(saving), startDelayMs: 0 });
+    const done = [];
+    const track = (name, request) => request.then(saved => done.push(`${name}:${saved}`));
+
+    track('send', runner.request());
+    await sleep(5);
+    // An extension asks again during every save, for as long as the test goes on
+    track('extension-1', runner.request());
+    saves.finish(true);
+    await sleep(5);
+    assert.deepEqual(done, ['send:true'], 'sending the message does not wait for the saves that follow');
+    assert.equal(runner.pending, true);
+
+    track('generate', runner.request());
+    track('extension-2', runner.request());
+    saves.finish(true);
+    await sleep(5);
+    assert.deepEqual(done, ['send:true', 'extension-1:true'], 'asked during save 2, so covered by save 3');
+    saves.finish(true);
+    await sleep(5);
+    assert.deepEqual(done, ['send:true', 'extension-1:true', 'generate:true', 'extension-2:true']);
+    assert.equal(saves.started.length, 3, 'two requests during one save share the save after it');
+    assert.equal(runner.pending, false);
+    assert.deepEqual(states, [true, false], 'saving is reported once for the whole row of saves');
 });
 
 test('a save that throws counts as not saved, and the next request starts a new save', async () => {

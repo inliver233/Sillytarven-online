@@ -5,11 +5,20 @@
  * silently: on a slow or unstable connection (a save retries for several seconds) the change
  * stayed unsaved until some later save happened to cover it. Now one more save follows the
  * running one and saves the chat as it is then, however many asked for it meanwhile.
+ *
+ * Each caller waits for the one save that covers its request, not for the saving to stop:
+ * extensions can ask for saves for minutes on end, and sending or generating must not wait
+ * that long.
  */
 export class ChatSaveRunner {
-    /** @type {Promise<boolean>|null} */
+    /** @type {Promise<void>|null} */
     #run = null;
-    #again = false;
+    /** @type {SaveTurn|null} The save that is about to start or is running */
+    #current = null;
+    /** @type {SaveTurn|null} The save that follows it, once somebody asked during the running one */
+    #next = null;
+    /** Whether the first save of the run has started (before that, requests are part of it) */
+    #started = false;
     #save;
     #onSavingChange;
     #onSlowChange;
@@ -49,16 +58,21 @@ export class ChatSaveRunner {
      */
     async request() {
         if (!this.#run) {
+            const first = this.#current = createTurn();
+            this.#started = false;
             this.#run = this.#runSaves();
-            return await this.#run;
+            return await first.promise;
+        }
+        if (!this.#started) {
+            // Still in the pause before the first save: that save covers this request too
+            return await this.#current.promise;
         }
         // One is on its way: it is followed by another save, which this caller waits for
-        this.#again = true;
-        const run = this.#run;
+        const next = this.#next ??= createTurn();
         let timer;
         const timedOut = Symbol('timedOut');
         const result = await Promise.race([
-            run,
+            next.promise,
             new Promise(resolve => { timer = setTimeout(() => resolve(timedOut), this.#waitMs); }),
         ]);
         clearTimeout(timer);
@@ -70,7 +84,6 @@ export class ChatSaveRunner {
     }
 
     async #runSaves() {
-        let saved = false;
         let saving = false;
         let slow = false;
         let slowTimer = null;
@@ -78,26 +91,35 @@ export class ChatSaveRunner {
             await this.#delay(this.#startDelayMs);
             saving = true;
             this.#onSavingChange(true);
-            do {
+            while (this.#current) {
+                const turn = this.#current;
                 // Whatever was asked for up to here is in the save that starts now
-                this.#again = false;
+                this.#started = true;
                 // Slow means one save that takes long. Several ordinary saves in a row (extensions ask for
                 // more while one runs) on a phone connection added up to it after nearly every reply.
                 clearTimeout(slowTimer);
                 if (!slow) {
                     slowTimer = setTimeout(() => { slow = true; this.#onSlowChange(true); }, this.#slowAfterMs);
                 }
+                let saved = false;
                 try {
                     saved = Boolean(await this.#save());
                 } catch (error) {
                     console.error('Error saving chat', error);
-                    saved = false;
                 }
-            } while (this.#again);
+                this.#current = this.#next;
+                this.#next = null;
+                turn.resolve(saved);
+            }
         } finally {
             clearTimeout(slowTimer);
+            // Nobody is left waiting if the loop ended in an unexpected way
+            this.#current?.resolve(false);
+            this.#next?.resolve(false);
+            this.#current = null;
+            this.#next = null;
+            this.#started = false;
             this.#run = null;
-            this.#again = false;
             if (saving) {
                 this.#onSavingChange(false);
             }
@@ -105,6 +127,16 @@ export class ChatSaveRunner {
                 this.#onSlowChange(false);
             }
         }
-        return saved;
     }
+}
+
+/**
+ * @typedef {{promise: Promise<boolean>, resolve: (saved: boolean) => void}} SaveTurn One save and those waiting for it
+ */
+
+/** @returns {SaveTurn} */
+function createTurn() {
+    let resolve;
+    const promise = new Promise(done => { resolve = done; });
+    return { promise, resolve };
 }
