@@ -219,7 +219,11 @@ router.post('/get', async (request, response) => {
             performanceTimer.setCounter('read-bytes', result.metrics.readBytes);
         }
         performanceTimer.startPhase('serialize');
-        return response.send(result.payload);
+        // The page shows how much of this download has arrived. The body is compressed on its
+        // way out, so there is no Content-Length for it to go by: tell it the size here.
+        const body = JSON.stringify(result.payload);
+        response.setHeader('X-Uncompressed-Length', Buffer.byteLength(body));
+        return response.type('json').send(body);
     } catch (error) {
         console.error('Failed to build settings payload:', error);
         return response.sendStatus(500);

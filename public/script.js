@@ -251,6 +251,7 @@ import {
 } from './scripts/personas.js';
 import { getBackgrounds, initBackgrounds, loadBackgroundSettings, background_settings } from './scripts/backgrounds.js';
 import { hideLoader, showLoader, updateLoaderProgress } from './scripts/loader.js';
+import { fetchSteadily } from './scripts/util/steady-download.js';
 import { loader } from './scripts/action-loader.js';
 import { initializePerformanceTelemetry, recordPerformanceSample, recordStartupMilestone, startupLap, finishStartupLaps } from './scripts/performance-telemetry.js';
 import { BulkEditOverlay } from './scripts/BulkEditOverlay.js';
@@ -1413,6 +1414,7 @@ async function firstLoadInit() {
     await initPresetManager();
     await initSystemMessages();
     startupLap('presets');
+    updateLoaderProgress(45, getSettingsLoadingText());
     await getSettings();
     await checkOpenRouterAuth();
     updateLoaderProgress(60, '正在装载标签、宏与界面配置...');
@@ -1983,7 +1985,21 @@ export function getCharacterSource(chId = this_chid) {
 }
 
 export async function getCharacters() {
-    const { response, characters: getData } = await fetchCharacterList({ getHeaders: getRequestHeaders, user: getCurrentUserHandle() });
+    // 下载卡住会自动重新请求；启动时在载入屏上说明（载入屏不在时这些说明不显示）。说明只有一行，手机上要放得下
+    let retried = false;
+    const { response, characters: getData } = await fetchCharacterList({
+        getHeaders: getRequestHeaders,
+        user: getCurrentUserHandle(),
+        onRetry: ({ attempt }) => {
+            retried = true;
+            updateLoaderProgress(undefined, attempt <= 4
+                ? `网络较慢，正在重试（第 ${attempt - 1} 次）…`
+                : '网络不稳定，仍在重试，也可刷新页面');
+        },
+    });
+    if (retried) {
+        updateLoaderProgress(undefined, '正在同步角色卡与用户数据...');
+    }
     if (response.ok) {
         const previousAvatar = this_chid !== undefined ? characters[this_chid]?.avatar : null;
         characters.splice(0, characters.length);
@@ -9727,58 +9743,92 @@ async function doOnboarding(avatarId) {
 }
 
 /**
- * 带指数退避的 /api/settings/get 重试 (1s -> 2s -> 4s -> 8s)
- * 取代旧的整页刷新风暴：服务器未就绪时原地重试只读请求，
- * 利用首屏 Preloader 的状态文本展示重试进度，禁止 location.reload()。
- * @returns {Promise<Response>} 成功的响应对象
+ * 启动时「设置与预设」这一步在载入屏上的说明。
+ * 写成函数而不是常量：firstLoadInit 可能在本文件还没执行到这里时就被调用（顶层 await 之后才往下走）。
+ * @returns {string}
+ */
+function getSettingsLoadingText() {
+    return '正在同步设置与预设...';
+}
+
+/**
+ * 下载 /api/settings/get，不会一直卡着等：
+ * - 请求发不出去、迟迟没有回应、或者正文传到一半不动了（连接没报错但不再来数据），就放弃这一次重新请求，
+ *   一直试到拿到为止（网络问题放弃了页面也无事可做），载入屏上说明是网络较慢、正在重试；
+ * - 服务器回了错误状态（未就绪等）照旧按 1s -> 2s -> 4s -> 8s 原地重试几次，再不行才报错。
+ * 下载慢的时候在说明后面写已经收到多少（只增不减：重新请求后要超过之前写过的量才更新）。不整页刷新。
+ * @returns {Promise<object>} 服务器返回的设置数据
  */
 async function fetchSettingsWithRetry() {
-    const BACKOFF_DELAYS = [1000, 2000, 4000, 8000];
-    let lastError = null;
+    const startedAt = Date.now();
+    let lastShownAt = 0;
+    let shownAmount = 0;
+    let retried = false;
+    let answered = false;
+    const megabytes = bytes => (bytes / 1048576).toFixed(1);
 
-    for (let attempt = 0; attempt <= BACKOFF_DELAYS.length; attempt++) {
-        try {
-            const response = await fetch('/api/settings/get', {
-                method: 'POST',
-                headers: getRequestHeaders(),
-                body: JSON.stringify({}),
-                cache: 'no-cache',
-            });
-
-            if (response.ok) {
-                sessionStorage.removeItem('reloads');
-                return response;
-            }
-            lastError = new Error(`Settings HTTP ${response.status}`);
-        } catch (error) {
-            lastError = error;
+    try {
+        const { data } = await fetchSteadily(signal => fetch('/api/settings/get', {
+            method: 'POST',
+            headers: getRequestHeaders(),
+            body: JSON.stringify({}),
+            cache: 'no-cache',
+            signal,
+        }), {
+            read: response => response.json(),
+            retryStatus: true,
+            onAnswer: () => {
+                if (!answered) {
+                    answered = true;
+                    startupLap('settings-fetch');
+                }
+            },
+            onProgress: (received, response) => {
+                const now = Date.now();
+                // 很快就下完的不用写；慢的每半秒更新一次，写出来的数只增不减
+                if (now - startedAt < 2000 || now - lastShownAt < 500 || Number(megabytes(received)) <= shownAmount) {
+                    return;
+                }
+                lastShownAt = now;
+                shownAmount = Number(megabytes(received));
+                const total = Number(response.headers.get('X-Uncompressed-Length'));
+                const amount = total >= received ? `${megabytes(received)} / ${megabytes(total)} MB` : `${megabytes(received)} MB`;
+                updateLoaderProgress(undefined, `${getSettingsLoadingText().replace(/\.+$/, '')}（${amount}）`);
+            },
+            onRetry: ({ attempt, reason, waitMs }) => {
+                retried = true;
+                if (reason === 'status') {
+                    updateLoaderProgress(undefined, `服务器响应较慢，${Math.round(waitMs / 1000)} 秒后重试（第 ${attempt - 1} 次）…`);
+                } else if (attempt <= 4) {
+                    updateLoaderProgress(undefined, `网络较慢，正在重试（第 ${attempt - 1} 次）…`);
+                } else {
+                    updateLoaderProgress(undefined, '网络不稳定，仍在重试，也可刷新页面');
+                }
+            },
+        });
+        sessionStorage.removeItem('reloads');
+        if (retried) {
+            updateLoaderProgress(undefined, getSettingsLoadingText());
         }
-
-        if (attempt < BACKOFF_DELAYS.length) {
-            const waitSec = Math.round(BACKOFF_DELAYS[attempt] / 1000);
-            updateLoaderProgress(undefined, `服务器响应较慢，${waitSec} 秒后重试（第 ${attempt + 1} 次）…`);
-            await delay(BACKOFF_DELAYS[attempt]);
-        }
+        return data;
+    } catch (error) {
+        updateLoaderProgress(undefined, '服务器暂未就绪，请稍后刷新页面重试');
+        throw error;
     }
-
-    updateLoaderProgress(undefined, '服务器暂未就绪，请稍后刷新页面重试');
-    throw lastError ?? new Error('Settings fetch failed');
 }
 
 //MARK: getSettings()
 ///////////////////////////////////////////
 export async function getSettings() {
     settingsSaveTracker.clear();
-    let response;
+    let data;
     try {
-        response = await fetchSettingsWithRetry();
-        startupLap('settings-fetch');
+        data = await fetchSettingsWithRetry();
     } catch {
         toastr.error(t`Settings could not be loaded after multiple attempts. Please try again later.`);
         throw new Error('Error getting settings');
     }
 
-    const data = await response.json();
     startupLap('settings-parse');
     initializePerformanceTelemetry(() => getRequestHeaders(), Boolean(data.telemetry_enabled));
     chatPagingState.enabled = Boolean(data.chat_paging_enabled);
@@ -9880,6 +9930,7 @@ export async function getSettings() {
             const enableAutoUpdate = Boolean(data.enable_extensions_auto_update);
             const isVersionChanged = settings.currentVersion !== currentVersion;
             startupLap('settings-apply');
+            updateLoaderProgress(52, '正在加载扩展...');
             await loadExtensionSettings(settings, isVersionChanged, enableAutoUpdate);
             await eventSource.emit(event_types.EXTENSION_SETTINGS_LOADED);
         } else {

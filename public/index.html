@@ -118,16 +118,29 @@
         </div>
     </div>
     <script>
-        /* 载入进度条：阶段之间也往前走（向下一个卡点渐近、到不了它；有文件陆续下载完时走得更快），
-           到了新阶段在半秒内追上去，不跳。动画交给浏览器在合成线程上跑（只动 transform），主线程忙着
-           解析脚本时也不卡顿；数字每帧按同一条曲线算。只进不退，到 100 后停。
+        /* 载入进度条：阶段之间也往前走（先较快地走向下一个卡点，之后不停下，继续慢慢往前，越走越慢，
+           等多久都不会停在一个数字上；有文件陆续下载完时走得更快），到了新阶段在半秒内追上去，不跳。
+           等得久了会走过后面阶段的起点，那些阶段到来时从当前位置接着走。动画交给浏览器在合成线程上跑
+           （只动 transform），主线程忙着解析脚本时也不卡顿；数字每帧按同一条曲线算。只进不退，
+           完成之前到不了 99，到 100 后停。
            loader.js 的 updateLoaderProgress 通过 stLoaderProgress.set 设置阶段。 */
         (function () {
             var bar = document.getElementById('st-loader-progress-bar');
             var text = document.getElementById('st-loader-progress-text');
-            // 阶段起点 -> 这一阶段最多走到哪（下一个容易卡住的点之前）
+            // 阶段起点 -> 这一阶段较快地走到哪附近（下一个容易卡住的点之前）
             var CEILINGS = [[5, 34], [35, 79], [80, 94], [95, 99]];
-            var CREEP = 40000, TAU = 8000;
+            var TAU = 8000;
+            // 过了那里继续往 LIMIT 慢慢走：起步每秒 TAIL_SPEED 个百分点，剩得越少越慢（走完一半至少要 TAIL_HALF 毫秒）
+            var LIMIT = 99, TAIL_SPEED = 0.2, TAIL_HALF = 120000;
+            // 曲线取点的间隔：[到第几毫秒为止, 每隔几毫秒一个点]，之后停在最后一个点上
+            var SAMPLING = [[40000, 500], [180000, 2000], [900000, 10000], [3600000, 60000]];
+            // 追上阶段之后过了 s 毫秒，比 target 多走了多少
+            var creepAt = function (target, ceiling, s) {
+                var fast = (ceiling - target) * (1 - Math.exp(-s / TAU));
+                var room = LIMIT - ceiling;
+                if (room <= 0) return fast;
+                return fast + room * s / (s + Math.max(room / TAIL_SPEED * 1000, TAIL_HALF));
+            };
             // points：[毫秒, 进度] 的折线，交给浏览器的关键帧和这里算数字用的是同一条
             var stage = 5, points = [[0, 5], [1, 5]], catchUpEnd = 0, anim = null;
             var clock = 0, lastNow = performance.now(), lastRateAt = lastNow, rate = 1, loaded = 0, counted = 0, shownText = 5;
@@ -149,15 +162,18 @@
                 }
                 return last[1];
             };
-            // 从 from 先缓出追到 target，再向 ceiling 渐近
+            // 从 from 先缓出追到 target，再较快地走向 ceiling，之后继续慢慢走
             var run = function (from, target, ceiling, catchUp) {
                 points = [[0, from]];
                 if (target > from + 0.05) {
                     for (var i = 1; i <= 12; i++) points.push([catchUp * i / 12, from + (target - from) * (1 - Math.pow(1 - i / 12, 3))]);
                 }
                 catchUpEnd = points[points.length - 1][0];
-                if (ceiling > target) {
-                    for (var s = 500; s <= CREEP; s += 500) points.push([catchUpEnd + s, target + (ceiling - target) * (1 - Math.exp(-s / TAU))]);
+                if (target < LIMIT) {
+                    for (var k = 0, s = 0; k < SAMPLING.length; k++) {
+                        for (s += SAMPLING[k][1]; s <= SAMPLING[k][0]; s += SAMPLING[k][1]) points.push([catchUpEnd + s, target + creepAt(target, ceiling, s)]);
+                        s -= SAMPLING[k][1];
+                    }
                 }
                 if (points.length === 1) points.push([1, from]);
                 clock = 0;

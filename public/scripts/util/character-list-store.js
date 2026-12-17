@@ -8,6 +8,8 @@
  * into the copy. Storage is best effort: a failed write only means a full download next time.
  */
 
+import { fetchSteadily } from './steady-download.js';
+
 const DB_NAME = 'SillyTavern_CharacterList';
 const DB_VERSION = 1;
 const VERSIONS = 'versions';
@@ -200,13 +202,33 @@ function saveCards(database, user, result, previousAvatars) {
     }
 }
 
-async function fetchFullList(getHeaders) {
-    const response = await fetch('/api/characters/all', {
+/**
+ * Asks the server for the character list and reads its answer to the end. The server answers
+ * once the whole list is ready, which can take long for a big library, so the wait for the
+ * answer has no limit. Once the body flows, a connection that goes quiet without an error is
+ * given up and the list is asked for again, instead of waiting on it forever.
+ * @param {() => Record<string, string>} getHeaders Request headers
+ * @param {object} body Request body
+ * @param {(info: import('./steady-download.js').RetryInfo) => void} [onRetry] Called before the list is asked for again
+ * @returns {Promise<{response: Response, data: string|object[]|null}>} data: the text of a delta, the plain list, or null when the response is not OK
+ */
+function requestList(getHeaders, body, onRetry) {
+    return fetchSteadily(signal => fetch('/api/characters/all', {
         method: 'POST',
         headers: getHeaders(),
-        body: JSON.stringify({}),
+        body: JSON.stringify(body),
+        signal,
+    }), {
+        // A delta is text (see rebuildCharacterList); anything else is the plain list.
+        read: response => String(response.headers.get('content-type')).startsWith('text/plain') ? response.text() : response.json(),
+        answerMs: 0,
+        onRetry,
     });
-    return { response, characters: response.ok ? await response.json() : null };
+}
+
+async function fetchFullList(getHeaders, onRetry) {
+    const { response, data } = await requestList(getHeaders, {}, onRetry);
+    return { response, characters: /** @type {object[]|null} */ (data) };
 }
 
 /**
@@ -214,33 +236,27 @@ async function fetchFullList(getHeaders) {
  * @param {object} options
  * @param {() => Record<string, string>} options.getHeaders Request headers
  * @param {string} options.user Current user handle
+ * @param {(info: import('./steady-download.js').RetryInfo) => void} [options.onRetry] Called before the list is asked for again because the download failed or stopped arriving
  * @returns {Promise<{response: Response, characters: object[]|null}>} characters is null when the response is not OK
  */
-export async function fetchCharacterList({ getHeaders, user }) {
+export async function fetchCharacterList({ getHeaders, user, onRetry }) {
     const database = await openDatabase();
     const known = database ? await withTimeout(readVersions(database, user).catch(() => null), VERSIONS_TIMEOUT_MS) : null;
     if (!database || !known) {
-        return fetchFullList(getHeaders);
+        return fetchFullList(getHeaders, onRetry);
     }
 
     // Read the stored cards while the request is on the wire.
     const storedPromise = known.size
         ? withTimeout(readCards(database, user).catch(() => null), CARDS_TIMEOUT_MS)
         : Promise.resolve(new Map());
-    const response = await fetch('/api/characters/all', {
-        method: 'POST',
-        headers: getHeaders(),
-        body: JSON.stringify({ cached: Object.fromEntries(known) }),
-    });
-    if (!response.ok) {
-        return { response, characters: null };
-    }
-    if (!String(response.headers.get('content-type')).startsWith('text/plain')) {
-        // A server without deltas (or with lazy loading) sends the plain list.
-        return { response, characters: await response.json() };
+    const { response, data } = await requestList(getHeaders, { cached: Object.fromEntries(known) }, onRetry);
+    if (typeof data !== 'string') {
+        // Not OK (null), or a server without deltas (or with lazy loading) sent the plain list.
+        return { response, characters: data };
     }
 
-    const text = await response.text();
+    const text = data;
     let result = null;
     try {
         result = rebuildCharacterList(text, await storedPromise);
@@ -248,7 +264,7 @@ export async function fetchCharacterList({ getHeaders, user }) {
         console.warn('Character list copy unusable, loading the full list', error);
     }
     if (!result) {
-        return fetchFullList(getHeaders);
+        return fetchFullList(getHeaders, onRetry);
     }
     saveCards(database, user, result, known.keys());
     return { response, characters: result.characters };

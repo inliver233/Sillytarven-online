@@ -1,3 +1,5 @@
+import { readBytesSteadily } from './steady-download.js';
+
 /**
  * Versioned URL of each of the app's files by its plain path ("/scripts/x.js" ->
  * "/v/s/scripts/x.js?v=1a2b3c4d", or the same on the CDN mirror), set by the page's
@@ -63,13 +65,18 @@ export function getVersionedAssetUrl(url) {
     return ASSET_URLS[path] ?? url;
 }
 
-/** A file on the CDN mirror that has not started to arrive by then is fetched from this server instead */
+/**
+ * A file on the CDN mirror that has not started to arrive by then, or that stops arriving for
+ * this long, is fetched from this server instead
+ */
 const MIRROR_RESPONSE_TIMEOUT_MS = 10_000;
 
 /**
- * fetch() for the app's files: one on the CDN mirror that fails or does not answer within
- * MIRROR_RESPONSE_TIMEOUT_MS comes from this server instead (the same path is served here), and the
- * page loads from this server from the next time on. A mirror that hangs gives no error otherwise.
+ * fetch() for the app's files: one on the CDN mirror that fails, does not answer within
+ * MIRROR_RESPONSE_TIMEOUT_MS, or whose body stops arriving for that long comes from this server
+ * instead (the same path is served here), and the page loads from this server from the next time
+ * on. A mirror that hangs gives no error otherwise, neither before its answer nor in the middle
+ * of it. A response from the mirror is handed over with its body already here.
  * @param {string} url URL from getVersionedAssetUrl()
  * @param {RequestInit} [init] fetch() options
  * @param {{ timeoutMs?: number }} [options]
@@ -86,10 +93,16 @@ export async function fetchAsset(url, init = {}, { timeoutMs = MIRROR_RESPONSE_T
     const timeout = setTimeout(abort, timeoutMs);
     try {
         const response = await fetch(url, { ...init, signal: controller.signal });
-        if (response.ok || response.status === 404) {
+        if (response.status === 404) {
             return response;
         }
-        throw new Error(`HTTP ${response.status}`);
+        if (!response.ok) {
+            throw new Error(`HTTP ${response.status}`);
+        }
+        // The answer has begun; from here on its body must keep arriving.
+        clearTimeout(timeout);
+        const body = await readBytesSteadily(response, { stallMs: timeoutMs });
+        return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
     } catch (error) {
         if (init.signal?.aborted) {
             throw error;

@@ -42,6 +42,42 @@ test('a mirror that does not answer in time or fails: the same file from this se
     assert.equal((await fetchAsset(MIRROR)).status, 404);
 });
 
+test('a mirror whose answer begins and then stops arriving: the same file from this server', async () => {
+    let cancelled = false;
+    answer = () => Promise.resolve(new Response(new ReadableStream({
+        start(controller) {
+            controller.enqueue(new TextEncoder().encode('half of the fi'));
+        },
+        cancel() {
+            cancelled = true;
+        },
+    }), { headers: { 'Content-Type': 'application/json' } }));
+    const started = Date.now();
+    assert.equal(await (await fetchAsset(MIRROR, {}, { timeoutMs: 60 })).text(), 'origin');
+    assert.ok(Date.now() - started < 1000);
+    assert.equal(cancelled, true);
+    assert.deepEqual(calls, [MIRROR, 'https://example.org/v/s/scripts/templates/t.html?v=44444444']);
+    assert.deepEqual(failed, [MIRROR]);
+});
+
+test('a mirror file that arrives slowly but steadily is used, with its status and headers', async () => {
+    answer = () => Promise.resolve(new Response(new ReadableStream({
+        async start(controller) {
+            for (const piece of ['{"a"', ':', '1}']) {
+                await new Promise(resolve => setTimeout(resolve, 30));
+                controller.enqueue(new TextEncoder().encode(piece));
+            }
+            controller.close();
+        },
+    }), { headers: { 'Content-Type': 'application/json' } }));
+    const response = await fetchAsset(MIRROR, {}, { timeoutMs: 80 });
+    assert.equal(response.ok, true);
+    assert.equal(response.headers.get('Content-Type'), 'application/json');
+    assert.deepEqual(await response.json(), { a: 1 });
+    assert.deepEqual(calls, [MIRROR]);
+    assert.deepEqual(failed, []);
+});
+
 test('files of this server and requests the caller cancels are left alone', async () => {
     assert.equal(await (await fetchAsset('/scripts/templates/t.html')).text(), 'origin');
     const controller = new AbortController();
