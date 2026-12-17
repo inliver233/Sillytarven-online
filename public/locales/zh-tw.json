@@ -2777,5 +2777,14 @@
     "Deleting ${0} character(s)…": "正在刪除 ${0} 個角色…",
     "Your username:": "你的帳號 ID（請原樣輸入）：",
     "Still saving the chat": "聊天還在儲存",
-    "The connection is slow. Please wait…": "網路較慢，請稍候…"
+    "The connection is slow. Please wait…": "網路較慢，請稍候…",
+    "Also delete linked World Info books:": "同時刪除連結的知識書：",
+    "Additional Lorebook": "附加知識書",
+    "active for all chats": "已全域啟用",
+    "still used by ${0} other character(s), will be kept": "還有 ${0} 張角色卡在使用，會保留",
+    "bound to a persona, will be kept": "已綁定到使用者角色，會保留",
+    "Deleted ${0} linked World Info book(s)": "已同時刪除 ${0} 本知識書",
+    "Kept: other characters still use it": "已保留：還有其他角色卡在使用",
+    "Could not delete World Info book": "知識書刪除失敗",
+    "Delete ${0} characters?": "刪除 ${0} 個角色？"
 }

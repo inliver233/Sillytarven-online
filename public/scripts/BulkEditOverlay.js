@@ -19,6 +19,7 @@ import { convertCharacterToPersona } from './personas.js';
 import { callGenericPopup, POPUP_TYPE } from './popup.js';
 import { createTagInput, getTagKeyForEntity, getTagsList, printTagList, tag_map, compareTagsForSort, removeTagFromMap, importTags, tag_import_setting } from './tags.js';
 import { t } from './i18n.js';
+import { createWorldBookDeleteOptions, getSelectedWorldBooks } from './character-delete-world-books.js';
 
 /**
  * Static object representing the actions of the
@@ -110,10 +111,11 @@ class CharacterContextMenu {
      *
      * @param {string|string[]} characterKey
      * @param {boolean} [deleteChats]
+     * @param {string[]} [deleteWorldBooks] World Info books to delete along with the characters
      * @returns {Promise<void>}
      */
-    static delete = async (characterKey, deleteChats = false) => {
-        await deleteCharacter(characterKey, { deleteChats: deleteChats });
+    static delete = async (characterKey, deleteChats = false, deleteWorldBooks = []) => {
+        await deleteCharacter(characterKey, { deleteChats: deleteChats, deleteWorldBooks: deleteWorldBooks });
     };
 
     static #getCharacter = (characterId) => characters[characterId] ?? null;
@@ -816,17 +818,17 @@ class BulkEditOverlay {
      */
     static #getDeletePopupContentHtml = (characterIds) => {
         return `
-            <h3 class="marginBot5">Delete ${characterIds.length} characters?</h3>
+            <h3 class="marginBot5">${t`Delete ${characterIds.length} characters?`}</h3>
             <span class="bulk_delete_note">
                 <i class="fa-solid fa-triangle-exclamation warning margin-r5"></i>
-                <b>THIS IS PERMANENT!</b>
+                <b>${t`THIS IS PERMANENT!`}</b>
             </span>
             <div id="bulk_delete_avatars_block" class="avatars_inline avatars_inline_small tags tags_inline m-t-1"></div>
             <br>
             <div id="bulk_delete_options" class="m-b-1">
                 <label for="del_char_checkbox" class="checkbox_label justifyCenter">
                     <input type="checkbox" id="del_char_checkbox" />
-                    <span>Also delete the chat files</span>
+                    <span>${t`Also delete the chat files`}</span>
                 </label>
             </div>`;
     };
@@ -841,11 +843,16 @@ class BulkEditOverlay {
         const characterIds = this.selectedCharacters;
         const popupContent = $(BulkEditOverlay.#getDeletePopupContentHtml(characterIds));
         const checkbox = popupContent.find('#del_char_checkbox');
+        const worldBookOptions = createWorldBookDeleteOptions(characterIds.map(id => characters[id]?.avatar).filter(a => a));
+        if (worldBookOptions) {
+            popupContent.filter('#bulk_delete_options').append(worldBookOptions);
+        }
         const promise = callGenericPopup(popupContent, POPUP_TYPE.CONFIRM)
             .then((accept) => {
                 if (!accept) return;
 
                 const deleteChats = checkbox.prop('checked') ?? false;
+                const deleteWorldBooks = getSelectedWorldBooks(worldBookOptions);
 
                 const loaderHandle = loader.show({
                     slug: 'bulk-delete',
@@ -854,7 +861,7 @@ class BulkEditOverlay {
                     toastMode: loader.ToastMode.STATIC,
                 });
                 const avatarList = characterIds.map(id => characters[id]?.avatar).filter(a => a);
-                return CharacterContextMenu.delete(avatarList, deleteChats)
+                return CharacterContextMenu.delete(avatarList, deleteChats, deleteWorldBooks)
                     .then(() => this.browseState())
                     .finally(() => loaderHandle.hide());
             });

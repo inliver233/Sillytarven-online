@@ -309,6 +309,7 @@ import { MacroEngine } from './scripts/macros/engine/MacroEngine.js';
 import { addChatBackupsBrowser } from './scripts/chat-backups.js';
 import { onboardingExperimentalMacroEngine } from './scripts/macros/engine/MacroDiagnostics.js';
 import { compressRequest, setRequestCompressionConfig } from './scripts/request-compression.js';
+import { createWorldBookDeleteOptions, deleteWorldBooksOfDeletedCards, getSelectedWorldBooks } from './scripts/character-delete-world-books.js';
 import { canJumpToSwipeForMessage, canOpenSwipePickerForMessage, initSwipePicker } from './scripts/swipe-picker.js';
 
 /**
@@ -12805,9 +12806,10 @@ export async function handleDeleteCharacter(this_chid, delete_chats) {
  * @param {string|string[]} characterKey - The key (avatar) of the character to be deleted
  * @param {Object} [options] - Optional parameters for the deletion
  * @param {boolean} [options.deleteChats=true] - Whether to delete associated chats or not
+ * @param {string[]} [options.deleteWorldBooks=[]] - World Info books to delete once the characters are gone; one that a remaining character still links to is kept
  * @return {Promise<boolean>} - A promise that resolves when the character is successfully deleted
  */
-export async function deleteCharacter(characterKey, { deleteChats = true } = {}) {
+export async function deleteCharacter(characterKey, { deleteChats = true, deleteWorldBooks = [] } = {}) {
     if (!Array.isArray(characterKey)) {
         characterKey = [characterKey];
     }
@@ -12872,6 +12874,11 @@ export async function deleteCharacter(characterKey, { deleteChats = true } = {})
     }
 
     await removeCharacterFromUI();
+
+    if (deleted && Array.isArray(deleteWorldBooks) && deleteWorldBooks.length) {
+        await deleteWorldBooksOfDeletedCards(deleteWorldBooks);
+    }
+
     return deleted;
 }
 
@@ -13425,15 +13432,26 @@ jQuery(async function () {
         }
 
         let deleteChats = false;
+        let deleteWorldBooks = [];
+        const avatar = characters[this_chid].avatar;
+        const worldBookOptions = createWorldBookDeleteOptions([avatar]);
 
         const confirm = await Popup.show.confirm(t`Delete the character?`, await renderTemplateAsync('deleteConfirm'), {
-            onClose: () => { deleteChats = !!$('#del_char_checkbox').prop('checked'); },
+            onOpen: (popup) => {
+                if (worldBookOptions) {
+                    popup.dlg.querySelector('#del_char_world_books')?.append(worldBookOptions);
+                }
+            },
+            onClose: () => {
+                deleteChats = !!$('#del_char_checkbox').prop('checked');
+                deleteWorldBooks = getSelectedWorldBooks(worldBookOptions);
+            },
         });
         if (!confirm) {
             return;
         }
 
-        await deleteCharacter(characters[this_chid].avatar, { deleteChats: deleteChats });
+        await deleteCharacter(avatar, { deleteChats: deleteChats, deleteWorldBooks: deleteWorldBooks });
     });
 
     //////// OPTIMIZED ALL CHAR CREATION/EDITING TEXTAREA LISTENERS ///////////////

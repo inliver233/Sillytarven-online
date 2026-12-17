@@ -3646,5 +3646,14 @@
     "Deleting ${0} character(s)…": "正在删除 ${0} 个角色…",
     "Your username:": "你的账号 ID（请原样输入）：",
     "Still saving the chat": "聊天还在保存",
-    "The connection is slow. Please wait…": "网络较慢，请稍等…"
+    "The connection is slow. Please wait…": "网络较慢，请稍等…",
+    "Also delete linked World Info books:": "同时删除链接的世界书：",
+    "Additional Lorebook": "附加世界书",
+    "active for all chats": "已全局启用",
+    "still used by ${0} other character(s), will be kept": "还有 ${0} 张角色卡在用，会保留",
+    "bound to a persona, will be kept": "已绑定到用户设定，会保留",
+    "Deleted ${0} linked World Info book(s)": "已同时删除 ${0} 本世界书",
+    "Kept: other characters still use it": "已保留：还有其他角色卡在用",
+    "Could not delete World Info book": "世界书删除失败",
+    "Delete ${0} characters?": "删除 ${0} 个角色？"
 }
